@@ -1,0 +1,14 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "local",
+      "displayName": "Native C++20 Release",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "BUILD_TESTING": "ON" }
+    }
+  ],
+  "buildPresets": [{ "name": "local", "configurePreset": "local", "jobs": 4 }],
+  "testPresets": [{ "name": "local", "configurePreset": "local", "output": { "outputOnFailure": true } }]
+}

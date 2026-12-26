@@ -1,0 +1,21 @@
+[Unit]
+Description=Create a private local microMPA tar.gz snapshot before the weekly Weixin notification
+
+[Service]
+Type=oneshot
+User=mpa
+Group=mpa
+WorkingDirectory=/var/lib/mpa/live
+ExecStart=/bin/bash /opt/mpa/weekly-backup.sh
+UMask=0077
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/mpa/live/backups
+NoNewPrivileges=true
+PrivateNetwork=true
+PrivateDevices=true
+CapabilityBoundingSet=
+MemoryMax=108M
+CPUQuota=50%
+TimeoutStartSec=10min

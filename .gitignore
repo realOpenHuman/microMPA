@@ -1,0 +1,15 @@
+/build*/
+/out/
+/data/
+*.db*
+.env*
+*.key
+*.token
+*.log
+.cache/
+/tests/sample371.doc
+/media/
+/backups/
+/scratch/
+/SOUL.md
+/agent.lock
