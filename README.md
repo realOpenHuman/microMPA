@@ -75,12 +75,6 @@ ctest --test-dir build-shell --output-on-failure
 
 > **安全边界：** 模型可以直接通过 `/bin/sh` 执行命令，不会逐条请求人工确认。程序拒绝以 root 身份执行 Shell，但非 root 并不等于沙箱。请使用独立的低权限账号和隔离环境，不要挂载 SSH 密钥、生产凭据或 Docker 套接字。命令可访问该账号有权读取的文件，输出可能被发送给模型。无需命令执行时请使用默认构建。
 
-## 数据与隐私
-
-默认目录为 `~/.microMPA`。用 `./build/mpa --data /path/to/private-dir doctor` 指定其他目录，登录、聊天和启动服务时需使用同一路径。目录中可能包含登录凭据、聊天记录、媒体和备份，请限制访问权限，不要提交到 Git。
-
-本机保存数据不等于离线推理。分类与回答需要向 Codex 发送相关上下文；微信消息经过微信服务。请勿发送无权共享的内容。
-
 ## 许可
 
-项目代码采用 [MIT License](LICENSE)。`vendor/` 中的 nlohmann/json、QR Code generator 和 MiniZip 保留各自的版权声明与许可。microMPA 是独立项目，不代表 OpenAI 或微信官方。
+项目代码采用 [MIT License](LICENSE)。`vendor/` 中的 nlohmann/json、QR Code generator 和 MiniZip 保留各自的版权声明与许可。
