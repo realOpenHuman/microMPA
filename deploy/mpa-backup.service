@@ -1,5 +1,5 @@
 [Unit]
-Description=Create a private local microMPA tar.gz snapshot before the weekly Weixin notification
+Description=Create a private local myPersonalAgent tar.gz snapshot before the weekly Weixin notification
 
 [Service]
 Type=oneshot

@@ -14,7 +14,7 @@
 #endif
 using namespace mpa;
 namespace {
-const char* help = R"(microMPA 0.1 — C++20 单用户助手
+const char* help = R"(myPersonalAgent 0.1 — C++20 单用户助手
 用法: mpa [--data 数据目录] 命令 [参数]
   doctor                         检查本机与登录状态，不联网
   login-codex                    独立授权 Codex
@@ -31,7 +31,7 @@ const char* help = R"(microMPA 0.1 — C++20 单用户助手
   soul-restore 版本号            恢复某版人格，保留变更历史（0 为初始状态）
   approvals | approve ID | reject ID    独立审批，仅限授权的 Linux 服务
   inspect 文件路径 [成员编号 ...]   离线解析，成员编号从 0 开始
-默认目录: 用户主目录/.microMPA，使用独立 --data 隔离不同项目。
+默认目录: 用户主目录/.myPersonalAgent，使用独立 --data 隔离不同项目。
 可选环境变量: DEEPSEEK_API_KEY、MPA_PDFTOTEXT、MPA_ALLOWED_UNITS。
 )";
 class Lease {
@@ -118,7 +118,7 @@ int execute(vector<string> args) {
         auto home = std::getenv("HOME");
 #endif
         require(home, "找不到主目录");
-        root = fs::path(home) / ".microMPA";
+        root = fs::path(home) / ".myPersonalAgent";
     }
     fs::path source;
     if (cmd == "inspect" && args.size() > 1)
@@ -165,13 +165,7 @@ int execute(vector<string> args) {
             J{{"auth_codex", !db.get("codex").empty()},
               {"auth_weixin", !db.get("wx_token").empty()},
               {"weixin_context", !db.get("context").empty()},
-              {"router", "cloud-auto"},
-              {"provider", "codex"},
-#ifdef MPA_ENABLE_SHELL
-              {"linux_shell", true},
-#else
-              {"linux_shell", false},
-#endif
+              {"router", agent.smartRoutingEnabled() ? "cloud-auto" : astra},
               {"models", {luna, astra}},
               {"deepseek_key", !db.get("deepseek").empty() || std::getenv("DEEPSEEK_API_KEY") != nullptr}});
         std::cout << dump(info) << '\n';

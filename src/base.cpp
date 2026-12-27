@@ -1,4 +1,5 @@
 #include "base.hpp"
+#include "model_transport.hpp"
 #include <curl/curl.h>
 #include <openssl/evp.h>
 #include <openssl/rand.h>
@@ -249,8 +250,9 @@ size_t receive(char* p, size_t a, size_t b, void* ctx) noexcept {
         return 0;
     }
 }
-int cancel(void*, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
-    return stopping.load() ? 1 : 0;
+int cancel(void* ctx, curl_off_t, curl_off_t down, curl_off_t, curl_off_t up) {
+    return stopping.load() || (ctx && static_cast<ModelProgress*>(ctx)->expired(
+        down, up, ModelProgress::Clock::now()));
 }
 } // namespace
 Response http(const Request& req) {
@@ -272,11 +274,14 @@ Response http(const Request& req) {
     curl_easy_setopt(c, CURLOPT_URL, req.url.c_str());
     curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(c, CURLOPT_HTTPHEADER, headers.get());
-    curl_easy_setopt(c, CURLOPT_USERAGENT, "microMPA/0.1");
+    curl_easy_setopt(c, CURLOPT_USERAGENT, "myPersonalAgent/0.1");
     curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 10L);
     curl_easy_setopt(c, CURLOPT_TIMEOUT, req.timeout);
     curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, receive);
     curl_easy_setopt(c, CURLOPT_WRITEDATA, &t);
+    ModelProgress progress;
+    const bool model = req.url == modelEndpoint;
+    curl_easy_setopt(c, CURLOPT_XFERINFODATA, model ? static_cast<void*>(&progress) : nullptr);
     curl_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, cancel);
     curl_easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
 #ifdef _WIN32
@@ -287,6 +292,32 @@ Response http(const Request& req) {
         curl_easy_setopt(c, CURLOPT_POSTFIELDSIZE, long(req.body.size()));
     }
     auto status = curl_easy_perform(c);
+    if (req.url.starts_with("https://novac2c.cdn.weixin.qq.com/c2c/upload?")) {
+        curl_off_t sent = 0, elapsed = 0;
+        curl_easy_getinfo(c, CURLINFO_SIZE_UPLOAD_T, &sent);
+        curl_easy_getinfo(c, CURLINFO_TOTAL_TIME_T, &elapsed);
+        log("backup CDN bytes=" + std::to_string(sent) + "/" + std::to_string(req.body.size()) +
+            " elapsed_ms=" + std::to_string(elapsed / 1000) + " curl=" + std::to_string(status));
+    }
+    if (model) {
+        curl_off_t elapsed = 0, first = 0;
+        long requestBytes = 0, httpCode = 0;
+        curl_easy_getinfo(c, CURLINFO_TOTAL_TIME_T, &elapsed);
+        curl_easy_getinfo(c, CURLINFO_STARTTRANSFER_TIME_T, &first);
+        curl_easy_getinfo(c, CURLINFO_REQUEST_SIZE, &requestBytes);
+        curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &httpCode);
+        log("model elapsed_ms=" + std::to_string(elapsed / 1000) +
+            " first_ms=" + std::to_string(first / 1000) + " received=" + std::to_string(t.bytes) +
+            " http=" + std::to_string(httpCode) + " curl=" + std::to_string(status) +
+            (progress.idle ? " idle_timeout" : ""));
+        if (progress.idle)
+            throw TransportError("模型请求连续 180 秒无传输进展");
+        if (!requestBytes && !t.bytes && (status == CURLE_COULDNT_CONNECT ||
+                                         status == CURLE_COULDNT_RESOLVE_HOST))
+            throw ModelConnectError(string("HTTPS: ") + curl_easy_strerror(status));
+        if (status == CURLE_OPERATION_TIMEDOUT && elapsed >= 599000000)
+            throw TransportError("模型请求达到 600 秒总时限");
+    }
     if (t.error)
         std::rethrow_exception(t.error);
     if (status != CURLE_OK)

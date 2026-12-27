@@ -1,4 +1,5 @@
 #include "agent.hpp"
+#include "model_transport.hpp"
 #include "soul.hpp"
 #include "files.hpp"
 #ifndef _WIN32
@@ -184,7 +185,16 @@ void errors() {
 void model() {
     Store db(":memory:");
     db.saveSecret("codex", dump({{"expires", now() + 3600}, {"account", "test"}, {"access", "test"}}));
-    Codex api(db, [](const Request& r) -> Response {
+    ModelProgress progress;
+    auto start = progress.last;
+    verify(!progress.expired(0, 100, start + 10s) && !progress.expired(1, 100, start + 175s) &&
+               !progress.expired(1, 100, start + 354s) && progress.expired(1, 100, start + 355s),
+           "stream progress resets the 180s idle deadline");
+    int attempts = 0;
+    Codex api(db, [&](const Request& r) -> Response {
+        verify(r.timeout == 600 && r.url == modelEndpoint, "model total timeout");
+        if (++attempts == 1)
+            throw ModelConnectError("connect");
         auto j = J::parse(r.body);
         verify(j.at("stream") == true && j.at("store") == false, "codex request");
         const string s = "data: "
@@ -195,7 +205,16 @@ void model() {
         return {200, {}};
     });
     verify(api.generate(luna, "test", J::array(), J::array()).answer == "你好", "fragmented UTF-8 SSE");
-    verify(db.sql("SELECT calls FROM usage WHERE model=?", {luna})[0][0] == "1", "model accounting");
+    verify(attempts == 2 && db.sql("SELECT calls FROM usage WHERE model=?", {luna})[0][0] == "1",
+           "one connection retry, one model accounting entry");
+    int partial = 0;
+    Codex interrupted(db, [&](const Request& r) -> Response {
+        ++partial;
+        r.sink("data: {");
+        throw TransportError("timeout");
+    });
+    rejects([&] { interrupted.generate(astra, "test", J::array(), J::array()); }, "partial timeout");
+    verify(partial == 1, "no replay after stream started");
     rejects([&] { api.generate("other", "test", J::array(), J::array()); }, "only two models");
     init(db);
     db.accept(batch(), now());
@@ -236,7 +255,7 @@ void model() {
     verify(db.sql("SELECT id FROM jobs").size() == 1, "reminder tool");
     verify(agent.dream() && !agent.dream() && db.get("memory") == "偏好中文", "incremental dream");
     verify(agent.answer("t", "/astra") == "ok", "no manual force");
-#ifdef MPA_ENABLE_SHELL
+#ifndef _WIN32
     int routes = 0, executed = 0;
     Agent shellAgent(db, wx, [&](const string& m, const string&, const J& input, const J& tools) -> Generation {
         if (tools.empty()) { ++routes; return {"LUNA"}; }
@@ -259,6 +278,15 @@ void model() {
         return {"done"};
     });
     verify(shellAgent.answer("sh1", "执行 shell 命令 id") == "done" && routes == 0, "direct shell routing");
+    db.put("smart_routing", "disabled");
+    int fixedCalls = 0;
+    Agent fixed(db, wx, [&](const string& m, const string&, const J&, const J& tools) -> Generation {
+        ++fixedCalls;
+        verify(m == astra && !tools.empty(), "direct Astra without classification");
+        return {"hello"};
+    });
+    verify(fixed.answer("chat", "hello") == "hello" && fixedCalls == 1, "fixed chat model");
+    db.put("smart_routing", "enabled");
     verify(shellAgent.answer("sh2", "再检查一次") == "done" && routes == 1 && executed == 2, "late handoff");
 #endif
 }
@@ -497,7 +525,7 @@ void personality() {
     });
     agent.answer("a", "你好");
     agent.answer("b", "测试");
-    turn("我的工程采样率固定为一千赫兹");
+    turn(string(1800, 'a') + "我的工程采样率固定为一千赫兹");
     verify(
         consolidateMemory(
             db,
@@ -516,7 +544,7 @@ void archiveAndBackup() {
     db.setContext("ctx", at);
     db.sql("INSERT INTO archive VALUES('wiki','demo.md','TEST_WIKI')");
     db.put("file:old_handle", "report.xlsx");
-    int phase = 0, uploads = 0;
+    int phase = 0, uploads = 0, fileMessages = 0;
     Weixin wx(db, [&](const Request& req) -> Response {
         if (req.url.ends_with("getuploadurl")) {
             ++uploads;
@@ -524,12 +552,17 @@ void archiveAndBackup() {
         }
         if (req.url.find("/c2c/upload?") != string::npos) {
             verify(req.body.find(string(100, 'a')) == string::npos, "iLink transport encoding retained");
+            verify(req.timeout == 600, "CDN timeout");
+            if (uploads == 1)
+                throw TransportError("timeout");
             return {200, "", "remote-id"};
         }
         auto m = J::parse(req.body).at("msg");
         auto item = m.at("item_list").at(0);
         verify(m.at("to_user_id") == "user" && item.at("type") == (phase == 2 ? 4 : 1),
                "backup only to owner with correct type");
+        if (phase == 2 && ++fileMessages == 2)
+            return {200, "{}"};
         return {200, "{\"ret\":0}"};
     });
     int step = 0;
@@ -578,8 +611,14 @@ void archiveAndBackup() {
     phase = 2;
     db.queue("alarm-fixed-upload", "test", at);
     wx.deliver(at);
-    verify(uploads == 1 && db.sql("SELECT id FROM outbox WHERE reason='backup_file'").size() == 1,
-           "verified weekly backup when opted in");
+    verify(uploads == 2 && fileMessages == 1 &&
+               db.sql("SELECT id FROM outbox WHERE reason='backup_file'").size() == 1,
+           "retry upload once without duplicate message");
+    db.queue("alarm-fixed-noack", "test", at);
+    wx.deliver(at);
+    verify(!wx.deliver(at + 31) && fileMessages == 2 &&
+               db.sql("SELECT id FROM outbox WHERE state='unknown' AND reason='backup_file_unconfirmed'").size() == 1,
+           "do not replay unconfirmed file");
 }
 } // namespace
 int main(int argc, char** argv) {
