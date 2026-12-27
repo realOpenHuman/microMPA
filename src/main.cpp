@@ -33,6 +33,7 @@ const char* help = R"(microMPA 0.1 — C++20 单用户助手
   inspect 文件路径 [成员编号 ...]   离线解析，成员编号从 0 开始
 默认目录: 用户主目录/.microMPA，使用独立 --data 隔离不同项目。
 可选环境变量: DEEPSEEK_API_KEY、MPA_PDFTOTEXT、MPA_ALLOWED_UNITS。
+网页选项: MPA_DEEPSEEK_FETCH、MPA_WEB_FAKE_IP，默认关闭，启用条件见 README。
 )";
 class Lease {
 #ifdef _WIN32

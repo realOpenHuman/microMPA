@@ -6,13 +6,17 @@
 #include <algorithm>
 #include <charconv>
 #include <ctime>
+#include <cstdlib>
 #include <iostream>
 #include <iomanip>
 #include <sstream>
 #ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #include <wincrypt.h>
 #else
+#include <netinet/in.h>
 #include <termios.h>
 #include <unistd.h>
 #endif
@@ -227,6 +231,34 @@ void checkHeader(string_view v) {
     require(!v.empty() && v.find_first_of("\r\n\0", 0, 3) == string_view::npos, "无效请求头");
 }
 namespace {
+// libcurl calls this for every resolved address, including retries. Checking here avoids
+// resolving a hostname once for validation and again (possibly differently) for connect.
+bool publicAddress(const curl_sockaddr& addr) {
+    if (addr.family == AF_INET) {
+        auto ip = ntohl(reinterpret_cast<const sockaddr_in*>(&addr.addr)->sin_addr.s_addr);
+        auto a = ip >> 24, b = (ip >> 16) & 255;
+        // Some trusted TUN resolvers synthesize 198.18.0.0/15. Never infer this from DNS alone.
+        if (a == 198 && (b == 18 || b == 19)) {
+            auto* enabled = std::getenv("MPA_WEB_FAKE_IP");
+            return enabled && string_view(enabled) == "1";
+        }
+        auto net = ip >> 8;
+        return a && a != 10 && a != 127 && a < 224 && !(a == 100 && b >= 64 && b <= 127) &&
+               !(a == 169 && b == 254) && !(a == 172 && b >= 16 && b <= 31) && !(a == 192 && b == 168) &&
+               net != 0xc00000 && net != 0xc00002 && net != 0xc05863 && net != 0xc63364 && net != 0xcb0071;
+    }
+    if (addr.family != AF_INET6)
+        return false;
+    auto* p = reinterpret_cast<const sockaddr_in6*>(&addr.addr)->sin6_addr.s6_addr;
+    return (p[0] & 0xe0) == 0x20 && !(p[0] == 0x20 && p[1] == 2) &&
+           !(p[0] == 0x20 && p[1] == 1 && (p[2] < 2 || (p[2] == 13 && p[3] == 184))) &&
+           !(p[0] == 0x3f && p[1] == 0xff);
+}
+curl_socket_t publicSocket(void*, curlsocktype purpose, curl_sockaddr* addr) {
+    if (purpose != CURLSOCKTYPE_IPCXN || !publicAddress(*addr))
+        return CURL_SOCKET_BAD;
+    return socket(addr->family, addr->socktype, addr->protocol);
+}
 struct Transfer {
     const Request& request;
     string body{};
@@ -275,6 +307,13 @@ Response http(const Request& req) {
     curl_easy_setopt(c, CURLOPT_USERAGENT, "microMPA/0.1");
     curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 10L);
     curl_easy_setopt(c, CURLOPT_TIMEOUT, req.timeout);
+    if (req.publicWeb) {
+        require(curl_easy_setopt(c, CURLOPT_PROXY, "") == CURLE_OK &&
+                    curl_easy_setopt(c, CURLOPT_OPENSOCKETFUNCTION, publicSocket) == CURLE_OK,
+                "无法限制公网连接");
+        curl_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, "");
+        curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 5L);
+    }
     curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, receive);
     curl_easy_setopt(c, CURLOPT_WRITEDATA, &t);
     curl_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, cancel);
@@ -298,7 +337,10 @@ Response http(const Request& req) {
     if (curl_easy_header(c, "x-encrypted-param", 0, CURLH_HEADER, -1, &header) == CURLHE_OK && header &&
         header->value)
         param = header->value;
-    return {code, std::move(t.body), std::move(param)};
+    char *redirect = nullptr, *type = nullptr;
+    curl_easy_getinfo(c, CURLINFO_REDIRECT_URL, &redirect);
+    curl_easy_getinfo(c, CURLINFO_CONTENT_TYPE, &type);
+    return {code, std::move(t.body), std::move(param), redirect ? redirect : "", type ? type : ""};
 }
 J checkedJson(const Response& r) {
     require(r.status == 200, "HTTP " + std::to_string(r.status));

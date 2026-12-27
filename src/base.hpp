@@ -55,11 +55,13 @@ struct Request {
     long timeout = 45;
     size_t limit = 4 * MiB;
     std::function<void(string_view)> sink{};
+    bool publicWeb = false; // Check the actual destination before opening each socket.
 };
 struct Response {
     long status;
     string body;
     string cdnParam{};
+    string redirect{}, contentType{};
 };
 using Http = std::function<Response(const Request&)>;
 Response http(const Request& request);

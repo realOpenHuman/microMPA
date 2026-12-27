@@ -1,6 +1,7 @@
 #include "agent.hpp"
 #include "soul.hpp"
 #include "files.hpp"
+#include "web.hpp"
 #ifndef _WIN32
 #include <unistd.h>
 #endif
@@ -308,6 +309,71 @@ string zip(const string& name, const string& body) {
     u16(0);
     return z;
 }
+void webPages() {
+    int requests = 0, forwarded = 0;
+    WebReader web(
+        [&](const Request& r) -> Response {
+            ++requests;
+            verify(r.publicWeb && r.body.empty() && r.timeout <= 20 && r.limit == 4 * MiB,
+                   "public GET only");
+            if (r.url == "https://chatgpt.com/share/good") {
+                auto transcript =
+                    J::array({{{"role", "user"}, {"content", "评价这个方案"}},
+                              {{"role", "system"}, {"content", "hidden"}},
+                              {{"role", "assistant"}, {"content", string(15961, 'a') + "你好世界"}}});
+                J data = {{"conversationState", {{"messages", transcript}}}, {"token", "hidden"}};
+                return {200,
+                        "<title>test</title><script id='__WEB_MOBILE_DATA__' type='application/json'>" +
+                            dump(data) + "</script><body>Log in</body>"};
+            }
+            if (r.url == "https://chatgpt.com/share/dom")
+                return {200, "<div data-message-author-role='user'>question</div>"
+                             "<div data-message-author-role='assistant'><pre>code</pre></div>"};
+            if (r.url == "https://example.org/redirect")
+                return {302, "", "", "https://127.0.0.1/admin"};
+            if (r.url == "https://example.org/article")
+                return {200, "<title>文章</title><nav>menu</nav><article><h1>标题</h1>"
+                             "<p>正文 &amp; <a href='/source'>来源</a></p><script>hidden</script>"
+                             "<pre><code>  x &lt; y</code></pre></article><footer>hidden</footer>"};
+            if (r.url == "https://mp.weixin.qq.com/s/test")
+                return {200, "<h1 id='activity-name'>公众号</h1><div id='js_content'>全文</div>广告"};
+            return {200, "<body>Please enable JavaScript to continue</body>"};
+        },
+        [&](const string& url) -> J {
+            ++forwarded;
+            verify(url == "https://example.org/dynamic", "only ordinary public page forwarded");
+            return {{"title", "page"}, {"content", "remote body"}};
+        });
+    for (auto url : {"http://example.org/", "https://localhost/", "https://127.1/", "https://[::1]/",
+                     "https://0x7f000001/", "https://user@example.org/", "https://example.org:444/"})
+        rejects([&] { web.fetch(url); }, "reject unsafe URL");
+    verify(!requests, "invalid URLs never requested");
+    rejects([&] { web.fetch("https://example.org/redirect"); }, "validate redirect before requesting it");
+    auto first = web.fetch("https://chatgpt.com/share/good");
+    auto second = web.read(text(first, "handle"), first.at("next_offset").get<size_t>());
+    auto content = text(first, "content") + text(second, "content");
+    verify(first.at("truncated") && !second.at("truncated") && content.ends_with("你好世界\n") &&
+               content.starts_with("\n## User\n\n评价这个方案\n\n## Assistant") &&
+               content.find("hidden") == string::npos && J::accept(first.dump()),
+           "share transcript and UTF-8 paging");
+    verify(web.fetch("https://chatgpt.com/share/good") == first && requests == 2, "turn cache");
+    rejects([&] { web.read("unknown", 0); }, "invalid web handle");
+    rejects([&] { web.read(text(first, "handle"), size_t(-1)); }, "invalid web offset");
+    auto dom = web.fetch("https://chatgpt.com/share/dom");
+    verify(text(dom, "content").find("```\ncode\n```") != string::npos, "DOM chat fallback");
+    auto article = web.fetch("https://example.org/article");
+    content = text(article, "content");
+    verify(text(article, "title") == "文章" && content.starts_with("# 标题") &&
+               content.find("正文 & [来源](https://example.org/source)") != string::npos &&
+               content.find("hidden") == string::npos && content.find("  x < y") != string::npos,
+           "extract readable article and resolve links");
+    auto wx = web.fetch("https://mp.weixin.qq.com/s/test");
+    verify(text(wx, "title") == "公众号" && text(wx, "content") == "全文\n", "WeChat article");
+    rejects([&] { web.fetch("https://chatgpt.com/share/expired"); }, "never forward private chat");
+    rejects([&] { web.fetch("https://example.org/dynamic?token=secret"); }, "never forward query");
+    verify(text(web.fetch("https://example.org/dynamic"), "provider") == "deepseek" && forwarded == 1,
+           "opted-in fallback");
+}
 void integration() {
     Store db(":memory:");
     init(db);
@@ -315,11 +381,23 @@ void integration() {
     int calls = 0;
     int accepted = 0;
     Http offline = [&](const Request& r) -> Response {
-        if (r.url.ends_with("getupdates"))
-            return {200, dump(batch())};
+        if (r.url.ends_with("getupdates")) {
+            auto data = batch();
+            data["msgs"][0]["item_list"][0]["text_item"]["text"] =
+                "https://x.com/example/status/20?s=46\n这个人说的是真的吗？帮我查证一下。";
+            return {200, dump(data)};
+        }
+        if (r.url.starts_with("https://publish.x.com/oembed?")) {
+            verify(r.publicWeb && r.url.find(quote("https://x.com/example/status/20")) != string::npos &&
+                       r.url.find("s=46") == string::npos,
+                   "X public post without tracking");
+            return {200, R"({"author_name":"example","html":"<blockquote><p>claim</p></blockquote>"})"};
+        }
+        if (r.url == "https://source.org/item")
+            return {200, "<article>independent evidence</article>"};
         if (r.url.ends_with("tools/search")) {
             verify(J::parse(r.body).at("query") == "public", "search tool request");
-            return {200, R"({"results":[{"title":"fixture","summary":"public result"}]})"};
+            return {200, R"({"results":[{"url":"https://source.org/item","summary":"public result"}]})"};
         }
         if (r.url.ends_with("sendmessage")) {
             verify(J::parse(r.body).at("msg")["item_list"][0]["text_item"]["text"] == "test answer",
@@ -332,17 +410,34 @@ void integration() {
     Weixin wx(db, offline);
     Agent a(
         db, wx,
-        [&](const string& model, const string&, const J& input, const J&) -> Generation {
+        [&](const string& model, const string&, const J& input, const J& tools) -> Generation {
             verify(model == luna, "use Luna only");
+            auto call = [](string name, J args) -> Generation {
+                return {"", J::array({{{"type", "function_call"},
+                                       {"call_id", id()},
+                                       {"name", name},
+                                       {"arguments", dump(args)}}})};
+            };
             ++calls;
             if (calls == 1)
                 return {"LUNA"};
             if (calls == 2)
-                return {"", J::array({{{"type", "function_call"},
-                                       {"call_id", "c"},
-                                       {"name", "deepseek_search"},
-                                       {"arguments", R"({"query":"public"})"}}})};
-            verify(text(input.back(), "output").find("public result") != string::npos, "search response");
+                return call("web_fetch", {{"url", "https://x.com/example/status/20?s=46"}});
+            auto output = text(input.back(), "output");
+            verify(tools.size() == 3, "only web tools after untrusted content");
+            if (calls == 3) {
+                verify(output.find("claim") != string::npos, "read X post before search");
+                return call("deepseek_search", {{"query", "public"}});
+            }
+            if (calls == 4) {
+                verify(output.find("public result") != string::npos, "search response");
+                return call("web_fetch", {{"url", "https://source.org/item"}});
+            }
+            if (calls == 5) {
+                verify(output.find("independent evidence") != string::npos, "read source before replying");
+                return call("reminders", J::object());
+            }
+            verify(output.find("本轮只能") != string::npos, "non-web calls blocked even when forged");
             return {"test answer"};
         },
         offline);
@@ -350,6 +445,8 @@ void integration() {
     wx.poll();
     verify(a.processOne() && !a.processOne(), "duplicate poll handled");
     verify(wx.deliver(now()) && accepted == 1, "poll -> route -> search -> reply");
+    // URL-bearing questions are excluded from long-term memory; exercise dream with a separate turn.
+    db.sql("INSERT INTO turns(request,question,answer,at) VALUES('plain','我喜欢简短回答','好的',0)");
     Agent invalid(db, wx, [](auto&, auto&, auto&, auto&) -> Generation { return {"not JSON"}; }, offline);
     rejects([&] { invalid.dream(); }, "malformed dream discarded");
     verify(db.get("dream_cursor").empty(), "failed Dream does not advance");
@@ -593,6 +690,7 @@ int main(int argc, char** argv) {
         reminder();
         errors();
         model();
+        webPages();
         integration();
         attachmentIntegrity();
         personality();

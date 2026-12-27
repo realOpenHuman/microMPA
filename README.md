@@ -7,6 +7,7 @@
 - **轻量部署**：一个原生 `mpa` 进程，SQLite 保存会话、记忆和提醒。无需 Python、Node.js 或独立数据库服务。
 - **智能路由**：日常对话走 Luna，复杂分析交给 Astra。启用 Shell 后，只有 Astra 可以调用命令工具。
 - **微信私聊**：通过微信 iLink 扫码绑定，仅处理绑定账号的私聊，支持文字、图片和文件。
+- **网页阅读**：发送公开 HTTPS 链接和问题，支持 ChatGPT 分享对话、X 单帖、公众号文章和普通网页。可选用 DeepSeek 搜索查证。
 - **Linux Shell**：可在编译时启用，通过终端或微信请求执行命令，获取退出码和输出摘要。
 
 ## 智能路由怎么工作？
@@ -27,7 +28,7 @@
 
 ```bash
 sudo apt update
-sudo apt install build-essential cmake ninja-build libssl-dev libcurl4-openssl-dev libsqlite3-dev zlib1g-dev libexpat1-dev
+sudo apt install build-essential cmake ninja-build libssl-dev libcurl4-openssl-dev libsqlite3-dev zlib1g-dev libexpat1-dev libxml2-dev
 ```
 
 ```bash
@@ -59,7 +60,28 @@ ctest --preset local
 
 用自己的微信扫描终端二维码，确认后向绑定的助手发一条私聊消息。保持 `run` 进程运行以接收消息、投递提醒和整理记忆。提醒时间按 UTC+8 计算。微信接入取决于账号和 iLink 服务的可用性。
 
-### 3. 启用 Linux Shell（可选）
+### 3. 阅读链接与查证（可选）
+
+将链接和问题放在同一条微信文字消息里，或使用 `./build/mpa chat "链接 问题"`：
+
+```text
+https://chatgpt.com/share/你的分享ID
+看一下我之前和 ChatGPT 的讨论，评价一下这个方案。
+```
+
+```text
+https://x.com/用户名/status/帖子ID
+这个人说的是真的吗？帮我查证一下，附上来源。
+```
+
+普通阅读不需要 DeepSeek Key。需要搜索时，先在终端运行 `./build/mpa set-deepseek`，或为进程设置 `DEEPSEEK_API_KEY`。模型可提取公开论点、搜索并打开结果核对。未配置搜索时仍可分析原文，但不能依靠搜索独立查证。
+
+- `web_fetch` 读取当前消息或本轮搜索结果中的 HTTPS 链接（443 端口）。直接请求不带登录凭据，不执行 JavaScript，最多重定向 5 次、单次响应最多 4 MiB。X 使用官方 oEmbed，可能没有长帖全文、完整串帖和媒体。需登录、链接失效或页面结构变化时，请粘贴原文。
+- 网页按 16000 字节分页，模型可用 `web_read` 继续阅读。网页缓存仅在本轮内存中保留；消息和最终回答仍按原规则保存，读到的正文会发给 Codex。首次搜索或抓取后，本轮只允许继续使用网页和搜索工具，执行命令等操作请另发消息。
+- 默认不把网址提交给 DeepSeek Fetch。显式设置 `MPA_DEEPSEEK_FETCH=1` 后，普通网页返回成功但未提取出正文时可尝试后备；不转发 ChatGPT、X、公众号、带查询参数或发生跳转的链接。不要发送私有、签名或包含密钥的链接。
+- 网页直连不使用系统 HTTP 代理，默认阻止内网和特殊用途地址。仅在确认受信任的 TUN/DNS 使用 `198.18.0.0/15` 作为 Fake-IP 且代理负责拦截内网目标时，才用 `MPA_WEB_FAKE_IP=1 ./build/mpa run`。普通网络无需设置。
+
+### 4. 启用 Linux Shell（可选）
 
 默认构建不提供 Shell。要启用它，在 Linux 上单独构建：
 
