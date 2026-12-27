@@ -370,31 +370,36 @@ void approve(Store& db, const string& key, bool confirm) {
 }
 string Agent::answer(const string& key, const string& question, const J& images) {
     auto history = db.sql("SELECT question,answer FROM turns ORDER BY seq DESC LIMIT 6");
-    J recent = J::array();
-    for (size_t i = std::min<size_t>(history.size(), 2); i > 0; --i)
-        recent.push_back({head(history[i - 1][0], 400), head(history[i - 1][1], 400)});
-    auto envelope =
-        dump({{"current", head(question, 3500)}, {"image_count", images.size()}, {"recent", recent}});
-    string selected = luna;
+    string selected = astra;
+    if (smartRoutingEnabled()) {
+        J recent = J::array();
+        for (size_t i = std::min<size_t>(history.size(), 2); i > 0; --i)
+            recent.push_back({head(history[i - 1][0], 400), head(history[i - 1][1], 400)});
+        auto envelope =
+            dump({{"current", head(question, 3500)}, {"image_count", images.size()}, {"recent", recent}});
+        selected = luna;
 #ifdef MPA_ENABLE_SHELL
-    static const std::regex explicitShell(R"(\b(shell|bash|sh|zsh|cli|terminal|systemctl|journalctl)\b|终端|命令行|执行命令|运行命令|跑命令)", std::regex::icase);
-    if (std::regex_search(question, explicitShell))
-        selected = astra;
-    else
-#endif
-    try {
-        auto label =
-            trim(generate(luna, routerPrompt(), J::array({message("user", envelope)}), J::array()).answer);
-        if (label == "ASTRA")
+        static const std::regex explicitShell(R"(\b(shell|bash|sh|zsh|cli|terminal|systemctl|journalctl)\b|终端|命令行|执行命令|运行命令|跑命令)", std::regex::icase);
+        if (std::regex_search(question, explicitShell))
             selected = astra;
-        else if (label != "LUNA")
-            log("分类格式异常，退回 Luna");
-    } catch (const std::exception&) {
-        if (stopping)
-            throw;
-        log("分类不可用，退回 Luna");
+        else
+#endif
+        try {
+            auto label =
+                trim(generate(luna, routerPrompt(), J::array({message("user", envelope)}), J::array()).answer);
+            if (label == "ASTRA")
+                selected = astra;
+            else if (label != "LUNA")
+                log("分类格式异常，退回 Luna");
+        } catch (const std::exception&) {
+            if (stopping)
+                throw;
+            log("分类不可用，退回 Luna");
+        }
+        log("Auto: " + selected);
+    } else {
+        log("Fixed: " + selected);
     }
-    log("Auto: " + selected);
     string system =
         "You are microMPA, a private assistant. Reply in the user's language. Beijing now: " +
         localTime(now()) +

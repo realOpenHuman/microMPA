@@ -166,7 +166,7 @@ int execute(vector<string> args) {
             J{{"auth_codex", !db.get("codex").empty()},
               {"auth_weixin", !db.get("wx_token").empty()},
               {"weixin_context", !db.get("context").empty()},
-              {"router", "cloud-auto"},
+              {"router", agent.smartRoutingEnabled() ? "cloud-auto" : astra},
               {"provider", "codex"},
 #ifdef MPA_ENABLE_SHELL
               {"linux_shell", true},

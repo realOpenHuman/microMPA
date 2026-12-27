@@ -1,4 +1,6 @@
 #include "codex.hpp"
+#include "model_transport.hpp"
+#include <thread>
 #include <iostream>
 #include <map>
 namespace mpa {
@@ -43,7 +45,7 @@ class Events {
         if (kind == "response.completed")
             final = event.at("response");
         else if (kind == "response.failed" || kind == "error" || kind == "response.incomplete")
-            throw Error("模型返回失败或未完成");
+            throw Error("Codex 返回失败或未完成");
         else if (event.contains("output") && text(event, "status") == "completed")
             final = std::move(event);
     }
@@ -68,7 +70,7 @@ class Events {
         if (!tail.empty())
             line(std::move(tail));
         require(final.is_object() && final.contains("output") && final["output"].is_array(),
-                "模型流没有完成事件");
+                "Codex 流没有完成事件");
         Generation g;
         g.output = std::move(final["output"]);
         for (auto& item : g.output)
@@ -155,17 +157,29 @@ Generation Codex::generate(const string& model, const string& instructions, cons
         body["tools"] = tools;
         body["parallel_tool_calls"] = false;
     }
-    Request req{"https://chatgpt.com/backend-api/codex/responses",
+    Request req{modelEndpoint,
                 dump(body),
                 {"Content-Type: application/json", "Accept: text/event-stream",
                  "Authorization: Bearer " + text(c, "access"), "chatgpt-account-id: " + text(c, "account"),
                  "OpenAI-Beta: responses=experimental", "originator: microMPA"},
-                120,
+                600,
                 12 * MiB};
     Events events;
     req.sink = [&](string_view b) { events.add(b); };
-    auto r = send(req);
-    require(r.status == 200, "LLM HTTP " + std::to_string(r.status));
+    Response r{};
+    try {
+        r = send(req);
+    } catch (const ModelConnectError&) {
+        // Only the unsent HTTP request is safe to retry, not the agent/tool loop.
+        if (stopping)
+            throw;
+        log("model connection failed before send; retrying once");
+        std::this_thread::sleep_for(1s);
+        if (stopping)
+            throw;
+        r = send(req);
+    }
+    require(r.status == 200, "Codex HTTP " + std::to_string(r.status));
     auto generation = events.finish();
     auto usage = events.usage();
     db.sql("INSERT INTO usage(day,model,calls,input,output) VALUES(?,?,1,?,?) ON CONFLICT(day,model) DO "

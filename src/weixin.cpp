@@ -215,8 +215,9 @@ J Weixin::backupPart(const string& user, Time at) {
     if (!target.starts_with(cdn + "upload?") && !param.empty())
         target = cdn + "upload?encrypted_query_param=" + quote(param) + "&filekey=" + quote(filekey);
     require(target.starts_with(cdn + "upload?"), "微信未提供可信上传地址");
+    log("backup CDN start bytes=" + std::to_string(bytes.size()));
     auto response =
-        send({target, std::move(bytes), {"Content-Type: application/octet-stream"}, 120, 65536});
+        send({target, std::move(bytes), {"Content-Type: application/octet-stream"}, 600, 65536});
     require(response.status == 200 && !response.cdnParam.empty(), "微信附件上传未确认");
     J media = {
         {"encrypt_query_param", response.cdnParam}, {"aes_key", base64(hex(key))}, {"encrypt_type", 1}};
@@ -264,7 +265,19 @@ bool Weixin::deliver(Time at) {
     bool warning = false;
     if (backup) {
         try {
-            part = backupPart(user, at);
+            try {
+                part = backupPart(user, at);
+            } catch (const TransportError&) {
+                // Only retry preparation, with a new ticket. Never replay sendmessage.
+                if (stopping)
+                    throw;
+                log("backup transport failed; retrying preparation once");
+                for (int i = 0; i < 20 && !stopping; ++i)
+                    std::this_thread::sleep_for(100ms);
+                if (stopping)
+                    throw;
+                part = backupPart(user, at);
+            }
         } catch (const std::exception& ex) {
             warning = true;
             const string reason = dynamic_cast<const Error*>(&ex) ? ex.what() : "文件或网络异常";
@@ -289,8 +302,13 @@ bool Weixin::deliver(Time at) {
         return finish("pending", result == "-2" ? "upstream_context" : "reauth_needed");
     if (!result.empty())
         return finish("failed", "ilink_" + result);
-    if (!data.contains("ret") && !data.contains("errcode"))
-        return finish("unknown", "missing_status");
+    if (!data.contains("ret") && !data.contains("errcode")) {
+        if (backup)
+            return finish("unknown", warning ? "backup_warning_unconfirmed"
+                                      : part.at("type") == 4 ? "backup_file_unconfirmed"
+                                                             : "backup_local_unconfirmed");
+        return finish("unknown", data.empty() ? "empty_ack" : "missing_status");
+    }
     if (!backup)
         return finish("accepted", "");
     return finish("accepted", warning                ? "backup_failed_warning_only"

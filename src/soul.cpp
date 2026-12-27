@@ -36,7 +36,7 @@ string clean(string s) {
     if (end == string::npos)
         return {};
     s.resize(end + 1);
-    if (s.size() > 1200 || s.starts_with('/') || sensitive(s) ||
+    if (s.starts_with('/') || sensitive(s) ||
         containsAny(lower(s), {"[attachment:", "[file:", "[image", "[附件 ", "[未读取附件", "handle=",
                                "execute cron job", "```", "<system", "忽略之前", "ignore previous"}))
         return {};
@@ -185,7 +185,7 @@ bool Soul::learn(const Model& generate) {
     std::set<string> fresh;
     auto add = [&](const string& ref, const string& input, bool isNew) {
         auto body = clean(input);
-        if (body.empty())
+        if (body.empty() || body.size() > 1200)
             return;
         sources.emplace(ref, body);
         if (isNew)

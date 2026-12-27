@@ -12,6 +12,7 @@ class Agent {
   public:
     Agent(Store& state, Weixin& weixin, Model model, Http h = http)
         : db(state), generate(std::move(model)), send(std::move(h)), wx(weixin) {}
+    bool smartRoutingEnabled() const { return db.get("smart_routing") != "disabled"; }
     string answer(const string& key, const string& question, const J& images = J::array());
     bool processOne();
     bool dream();
