@@ -1,4 +1,5 @@
 #include "agent.hpp"
+#include "latex.hpp"
 #include "model_transport.hpp"
 #include "soul.hpp"
 #include "files.hpp"
@@ -108,6 +109,54 @@ void login() {
     }
     std::cout.rdbuf(old);
     verify(db.get("owner") == "user" && db.secret("wx_token") == "fake", "QR binding");
+}
+void formulas() {
+    auto parts = splitReply("$a$与\\(b\\)\n\\[c\\]\n```latex\nd^2\n```结束");
+    verify(parts.size() == 6 && parts[0].formula && parts[1].body == "与" && parts[2].formula &&
+               parts[3].formula && parts[4].formula && parts[5].body == "结束", "math delimiters");
+    for (auto s : {R"(`$x$` and \$5)", R"($$\input{foo}$$)", R"(\[x)", "```cpp\n$x$\n```"}) {
+        auto p = splitReply(s);
+        verify(p.size() == 1 && !p[0].formula && p[0].body == s, "leave literal or unsafe math alone");
+    }
+#ifdef __linux__
+    Store db(":memory:");
+    init(db);
+    db.accept(batch(), 10);
+    const string answer = R"(公式：$$\frac{1}{2}$$后续解释)";
+    db.complete("42", "question", answer, 10, false);
+    verify(db.sql("SELECT answer FROM turns")[0][0] == answer, "keep original turn");
+    auto renderer = fs::absolute("renderer");
+    std::ofstream(renderer) << "#!/bin/sh\n[ \"$(cat)\" = '\\frac{1}{2}' ] || exit 1\n"
+                               "printf '\\211PNG\\r\\n\\032\\nfixture'\n";
+    fs::permissions(renderer, fs::perms::owner_all);
+    const char* env = getenv("MPA_LATEX2PNG");
+    string saved = env ? env : "";
+    setenv("MPA_LATEX2PNG", renderer.c_str(), 1);
+    vector<J> messages;
+    Weixin wx(db, [&](const Request& r) -> Response {
+        if (r.url.ends_with("getuploadurl")) {
+            auto j = J::parse(r.body);
+            verify(j["media_type"] == 1 && j["rawsize"] == 15 && j["to_user_id"] == "user", "PNG ticket");
+            return {200, R"({"ret":0,"upload_param":"ticket"})"};
+        }
+        if (r.url.find("/upload?") != string::npos) {
+            verify(r.body.size() == 16 && !r.body.starts_with("\x89PNG"), "encrypted PNG");
+            return {200, "", "uploaded"};
+        }
+        messages.push_back(J::parse(r.body).at("msg").at("item_list").at(0));
+        return {200, messages.size() == 1 ? R"({"ret":-2})" : R"({"ret":0})"};
+    });
+    verify(wx.deliver(10) && !wx.deliver(11), "retry must not reorder parts");
+    verify(wx.deliver(40) && wx.deliver(40) && wx.deliver(40) && !wx.deliver(40), "three separate messages");
+    verify(messages[1]["text_item"]["text"] == "公式：" && messages[2]["type"] == 2 &&
+               messages[2]["image_item"]["media"]["encrypt_query_param"] == "uploaded" &&
+               messages[3]["text_item"]["text"] == "后续解释" && db.get("used") == "3", "text, PNG, text");
+    fs::remove(renderer);
+    db.complete("43", "question", "$x$", 41, false);
+    verify(wx.deliver(41) && messages.back()["text_item"]["text"] == "$x$", "renderer fallback");
+    if (saved.empty()) unsetenv("MPA_LATEX2PNG");
+    else setenv("MPA_LATEX2PNG", saved.c_str(), 1);
+#endif
 }
 void reminder() {
     auto t = parseTime("2030-12-25 12:20:00");
@@ -726,6 +775,7 @@ int main(int argc, char** argv) {
         Temp tmp;
         inbound();
         login();
+        formulas();
         reminder();
         errors();
         model();

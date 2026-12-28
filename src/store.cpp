@@ -1,4 +1,5 @@
 #include "store.hpp"
+#include "latex.hpp"
 #include <sqlite3.h>
 
 namespace mpa {
@@ -178,6 +179,10 @@ void Store::finish(const Send& s, const string& state, const string& why, Time a
                            "state='sending' RETURNING id",
                            {state, why, to_string(at + 30), to_string(at), s.id});
         require(!changed.empty(), "投递状态冲突");
+        // Keep later parts behind a reply waiting for a fresh context or retry.
+        if (state == "pending" && s.id.starts_with("reply-") && (s.id.ends_with('t') || s.id.ends_with('i')))
+            sql("UPDATE outbox SET due=? WHERE state='pending' AND substr(id,1,length(id)-2)=? AND due<?",
+                {to_string(at + 30), s.id.substr(0, s.id.size() - 2), to_string(at + 30)});
         if (state == "accepted") {
             sql("UPDATE outbox SET body='' WHERE id=?", {s.id});
             if (s.token == secret("context"))
@@ -190,14 +195,9 @@ void Store::complete(const string& key, const string& question, const string& an
     atomic([&] {
         sql("INSERT OR IGNORE INTO turns(request,question,answer,at) VALUES(?,?,?,?)",
             {key, head(question, 12000), head(answer, 18000), to_string(at)});
-        string_view left(answer);
-        for (int i = 0; !left.empty() && i < 6; i++) {
-            string part = head(left, 3000);
-            left.remove_prefix(part.size());
-            if (i == 5 && !left.empty())
-                part += "\n[过长，已截断]";
-            queue("reply-" + key + "-" + to_string(i), part, at);
-        }
+        int i = 0;
+        for (auto& part : splitReply(answer))
+            queue("reply-" + key + "-" + to_string(i++) + (part.formula ? "i" : "t"), part.body, at);
         // Keep the sanitized failure in turns, not the temporary CDN URL and key.
         sql("UPDATE inbox SET state=?,body='' WHERE id=?", {failed ? "failed" : "done", key});
     });

@@ -1,4 +1,5 @@
 #include "weixin.hpp"
+#include "latex.hpp"
 #include <openssl/evp.h>
 #include <charconv>
 #include <cstring>
@@ -39,6 +40,15 @@ string mediaKey(const J& item) {
     }
     require(k.empty() || k.size() == 16, "附件密钥长度错误");
     return k;
+}
+string hex(string_view data) {
+    string out;
+    constexpr char alphabet[] = "0123456789abcdef";
+    for (unsigned char c : data) {
+        out += alphabet[c >> 4];
+        out += alphabet[c & 15];
+    }
+    return out;
 }
 } // namespace
 string trustedBase(string url) {
@@ -149,15 +159,6 @@ J Weixin::backupPart(const string& user, Time at) {
     if (upload)
         bytes.reserve(size + 16);
     marker >> expected >> filename;
-    auto hex = [](string_view data) {
-        string out;
-        constexpr char alphabet[] = "0123456789abcdef";
-        for (unsigned char c : data) {
-            out += alphabet[c >> 4];
-            out += alphabet[c & 15];
-        }
-        return out;
-    };
     require(src && marker && filename == name && expected.size() == 64, "备份标记无效");
     std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> hash(EVP_MD_CTX_new(), EVP_MD_CTX_free);
     require(hash && EVP_DigestInit_ex(hash.get(), EVP_sha256(), nullptr) == 1, "校验初始化失败");
@@ -184,6 +185,11 @@ J Weixin::backupPart(const string& user, Time at) {
             "本周备份已保存在 VPS，SHA-256 校验通过：" + name + "。文件未加密，未通过微信发送附件。";
         return {{"type", 1}, {"text_item", {{"text", message}}}};
     }
+    return uploadPart(user, std::move(bytes), name);
+}
+J Weixin::uploadPart(const string& user, string bytes, const string& name) {
+    const bool image = name.empty();
+    const auto size = bytes.size();
     string digest(16, '\0');
     require(EVP_Digest(bytes.data(), bytes.size(), reinterpret_cast<unsigned char*>(digest.data()), nullptr,
                        EVP_md5(), nullptr) == 1,
@@ -203,7 +209,7 @@ J Weixin::backupPart(const string& user, Time at) {
             "微信传输编码失败");
     bytes.resize(n + last);
     J ticket = call("getuploadurl", {{"filekey", filekey},
-                                     {"media_type", 3},
+                                     {"media_type", image ? 1 : 3},
                                      {"to_user_id", user},
                                      {"rawsize", size},
                                      {"rawfilemd5", hex(digest)},
@@ -215,12 +221,15 @@ J Weixin::backupPart(const string& user, Time at) {
     if (!target.starts_with(cdn + "upload?") && !param.empty())
         target = cdn + "upload?encrypted_query_param=" + quote(param) + "&filekey=" + quote(filekey);
     require(target.starts_with(cdn + "upload?"), "微信未提供可信上传地址");
-    log("backup CDN start bytes=" + std::to_string(bytes.size()));
+    const auto encryptedSize = bytes.size();
+    log("media CDN start bytes=" + std::to_string(encryptedSize));
     auto response =
         send({target, std::move(bytes), {"Content-Type: application/octet-stream"}, 600, 65536});
     require(response.status == 200 && !response.cdnParam.empty(), "微信附件上传未确认");
     J media = {
         {"encrypt_query_param", response.cdnParam}, {"aes_key", base64(hex(key))}, {"encrypt_type", 1}};
+    if (image)
+        return {{"type", 2}, {"image_item", {{"media", media}, {"mid_size", encryptedSize}}}};
     return {{"type", 4},
             {"file_item", {{"file_name", name}, {"len", std::to_string(size)}, {"media", media}}}};
 }
@@ -263,7 +272,13 @@ bool Weixin::deliver(Time at) {
     const auto backupId = db.get("backup_job");
     const bool backup = !backupId.empty() && s.id.starts_with("alarm-" + backupId + "-");
     bool warning = false;
-    if (backup) {
+    if (s.id.starts_with("reply-") && s.id.ends_with('i')) {
+        try {
+            part = uploadPart(user, renderFormula(s.body));
+        } catch (const std::exception&) {
+            log("公式渲染或上传失败，改发原文");
+        }
+    } else if (backup) {
         try {
             try {
                 part = backupPart(user, at);
