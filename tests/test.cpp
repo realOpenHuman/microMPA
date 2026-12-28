@@ -111,6 +111,18 @@ void login() {
     verify(db.get("owner") == "user" && db.secret("wx_token") == "fake", "QR binding");
 }
 void formulas() {
+    string longAnswer;
+    for (int i = 0; i < 8; ++i) longAnswer += "说明\n\\[\nx_" + std::to_string(i) + "\n\\]\n";
+    auto grouped = splitReply(longAnswer);
+    verify(grouped.size() == 8 && grouped[0].body.find("(1)") != string::npos &&
+               grouped[1].formula && grouped[1].body.find("x_0") != string::npos &&
+               grouped[1].body.find("x_1") != string::npos && grouped[7].formula &&
+               grouped[7].body.find("x_7") != string::npos, "group eight numbered equations");
+    auto mixed = splitReply(longAnswer + R"(尾注 $$\input{foo}$$)");
+    verify(mixed.size() <= 8 && !mixed.back().formula && mixed.back().body.find("尾注") != string::npos,
+           "keep trailing text outside grouped math");
+    for (const auto& piece : mixed)
+        verify(!piece.formula || piece.body.find("input") == string::npos, "never group unsafe commands");
     auto parts = splitReply("$a$与\\(b\\)\n\\[c\\]\n```latex\nd^2\n```结束");
     verify(parts.size() == 6 && parts[0].formula && parts[1].body == "与" && parts[2].formula &&
                parts[3].formula && parts[4].formula && parts[5].body == "结束", "math delimiters");
@@ -122,7 +134,7 @@ void formulas() {
     Store db(":memory:");
     init(db);
     db.accept(batch(), 10);
-    const string answer = R"(公式：$$\frac{1}{2}$$后续解释)";
+    const string answer = "公式：$$\r\n  \\frac{1}{2}\n$$后续解释";
     db.complete("42", "question", answer, 10, false);
     verify(db.sql("SELECT answer FROM turns")[0][0] == answer, "keep original turn");
     auto renderer = fs::absolute("renderer");

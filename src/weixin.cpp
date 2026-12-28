@@ -273,10 +273,18 @@ bool Weixin::deliver(Time at) {
     const bool backup = !backupId.empty() && s.id.starts_with("alarm-" + backupId + "-");
     bool warning = false;
     if (s.id.starts_with("reply-") && s.id.ends_with('i')) {
+        string png;
         try {
-            part = uploadPart(user, renderFormula(s.body));
+            png = renderFormula(s.body);
         } catch (const std::exception&) {
-            log("公式渲染或上传失败，改发原文");
+            log("公式渲染失败，改发原文");
+        }
+        if (!png.empty()) {
+            try {
+                part = uploadPart(user, std::move(png));
+            } catch (const std::exception&) {
+                log("公式图片上传失败，改发原文");
+            }
         }
     } else if (backup) {
         try {

@@ -14,22 +14,26 @@
 
 namespace mpa {
 namespace {
+string_view trimMath(string_view s) {
+    const auto first = s.find_first_not_of(" \t\r\n");
+    if (first == s.npos) return {};
+    return s.substr(first, s.find_last_not_of(" \t\r\n") - first + 1);
+}
+
 string_view formulaBody(string_view source) {
     if (source.starts_with("```")) {
         auto line = source.find('\n');
         if (line == source.npos || source.size() < line + 4 || !source.ends_with("```")) return {};
         source = source.substr(line + 1, source.size() - line - 4);
-        auto first = source.find_first_not_of(" \t\r\n");
-        if (first == source.npos) return {};
-        source = source.substr(first, source.find_last_not_of(" \t\r\n") - first + 1);
+        source = trimMath(source);
     }
     if (source.size() >= 4 && ((source.starts_with("$$") && source.ends_with("$$")) ||
                                (source.starts_with("\\[") && source.ends_with("\\]")) ||
                                (source.starts_with("\\(") && source.ends_with("\\)"))))
-        return source.substr(2, source.size() - 4);
+        return trimMath(source.substr(2, source.size() - 4));
     if (source.size() >= 2 && source.starts_with('$') && source.ends_with('$'))
-        return source.substr(1, source.size() - 2);
-    return source;
+        return trimMath(source.substr(1, source.size() - 2));
+    return trimMath(source);
 }
 
 // latex2png accepts full, trusted documents. Only pass a math subset from model output.
@@ -72,20 +76,19 @@ bool mathOnly(string_view s) {
     }
     return true;
 }
-} // namespace
 
-vector<ReplyPart> splitReply(string_view answer) {
+vector<ReplyPart> parseReply(string_view answer, size_t limit) {
     vector<ReplyPart> parts;
     auto plain = [&](string_view s) {
         if (s.find_first_not_of(" \t\r\n") == s.npos) return;
-        while (!s.empty() && parts.size() < 8) {
+        while (!s.empty() && parts.size() < limit) {
             parts.push_back({head(s, 3000), false});
             s.remove_prefix(parts.back().body.size());
         }
         if (!s.empty()) parts.back().body += "\n[过长，已截断]";
     };
     size_t first = 0;
-    for (size_t i = 0; i < answer.size() && parts.size() < 8;) {
+    for (size_t i = 0; i < answer.size() && parts.size() < limit;) {
         auto tail = answer.substr(i);
         string_view open, close;
         if (tail.starts_with("```latex\n") || tail.starts_with("```tex\n")) {
@@ -120,7 +123,7 @@ vector<ReplyPart> splitReply(string_view answer) {
             // Reserve room for the trailing text within the eight-message context budget.
             auto before = answer.substr(first, i - first);
             if (parts.size() + (before.size() + 2999) / 3000 + 1 +
-                    (answer.size() - i - length + 2999) / 3000 > 8) break;
+                    (answer.size() - i - length + 2999) / 3000 > limit) break;
             plain(before);
             parts.push_back({string(tail.substr(0, length)), true});
             first = i + length;
@@ -129,6 +132,55 @@ vector<ReplyPart> splitReply(string_view answer) {
     }
     plain(answer.substr(first));
     return parts;
+}
+
+// Keep prose next to its numbered equations. Never put prose into TeX.
+vector<ReplyPart> groupReply(const vector<ReplyPart>& parts, size_t perImage) {
+    vector<ReplyPart> result;
+    string caption, rows;
+    size_t number = 0, count = 0;
+    auto flush = [&] {
+        if (!caption.empty()) result.push_back({std::move(caption), false});
+        if (!rows.empty())
+            result.push_back({"\\[\\begin{gathered}\n" + rows + "\n\\end{gathered}\\]", true});
+        caption.clear();
+        rows.clear();
+        count = 0;
+    };
+    for (const auto& part : parts) {
+        if (!part.formula) {
+            if (&part == &parts.back() && count) flush();
+            caption += part.body;
+        } else {
+            const string label = "(" + std::to_string(++number) + ")";
+            caption += label;
+            if (count) rows += "\\\\[6pt]\n";
+            rows += label + "\\quad \\displaystyle {" + string(formulaBody(part.body)) + "}";
+            if (++count == perImage) flush();
+        }
+        if (result.size() > 8) return {};
+    }
+    flush();
+    if (result.size() > 8) return {};
+    for (const auto& part : result)
+        if (part.body.size() > 3000) return {};
+    return result;
+}
+} // namespace
+
+vector<ReplyPart> splitReply(string_view answer) {
+    // Bound the planning pass; fall back to the original text-preserving budget.
+    if (answer.size() <= 24000) {
+        auto parts = parseReply(answer, 64);
+        if (parts.size() <= 8) return parts;
+        if (parts.size() < 64) {
+            for (size_t n : {2, 3, 4}) {
+                auto grouped = groupReply(parts, n);
+                if (!grouped.empty()) return grouped;
+            }
+        }
+    }
+    return parseReply(answer, 8);
 }
 
 string renderFormula(const string& source) {
