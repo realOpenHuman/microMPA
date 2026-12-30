@@ -538,12 +538,23 @@ bool Agent::processOne() {
         auto items = J::parse(unseal(rows[0][1]));
         int count = 0;
         for (auto& item : items) {
-            if (text(item, "type") == "1") {
+            const auto type = text(item, "type");
+            if (type == "3") {
+                auto& transcript = item["voice_item"]["text"];
+                auto words = transcript.is_string() ? trim(transcript.get<string>()) : string{};
+                if (words.empty()) {
+                    db.complete(key, "[语音未转写]", "微信没有返回语音转写结果，请改发文字。", now(), true);
+                    return true;
+                }
+                question += words + "\n";
+                continue;
+            }
+            if (type == "1") {
                 question += text(item.at("text_item"), "text") + "\n";
                 continue;
             }
-            bool image = text(item, "type") == "2";
-            if (!image && text(item, "type") != "4") {
+            bool image = type == "2";
+            if (!image && type != "4") {
                 question += "[暂不支持的附件]\n";
                 continue;
             }

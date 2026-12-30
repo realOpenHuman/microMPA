@@ -463,6 +463,31 @@ void webPages() {
     verify(text(web.fetch("https://example.org/dynamic"), "provider") == "deepseek" && forwarded == 1,
            "opted-in fallback");
 }
+void voiceMessages() {
+    Store db(":memory:");
+    init(db);
+    Weixin wx(db, [](auto&) -> Response { throw Error("unexpected HTTP"); });
+    int calls = 0;
+    Agent agent(db, wx, [&](auto&, auto&, const J& input, auto&) -> Generation {
+        verify(dump(input).find("今天天气如何") != string::npos, "voice transcript reaches model");
+        return {++calls == 1 ? "LUNA" : "收到"};
+    });
+    auto data = batch();
+    auto& msg = data["msgs"][0];
+    auto& voice = msg["item_list"][0];
+    voice = {{"type", 3}, {"voice_item", {{"text", " 今天天气如何 "}}}};
+    db.accept(data, now());
+    verify(agent.processOne() && calls == 2, "voice uses normal text flow");
+    voice["voice_item"].erase("text");
+    msg["message_id"] = 43;
+    db.accept(data, now());
+    voice["voice_item"]["text"] = " \n";
+    msg["message_id"] = 44;
+    db.accept(data, now());
+    verify(agent.processOne() && agent.processOne() && calls == 2 &&
+               db.sql("SELECT 1 FROM outbox WHERE body LIKE '%请改发文字%'").size() == 2,
+           "missing or blank voice transcript skips model and requests text");
+}
 void integration() {
     Store db(":memory:");
     init(db);
@@ -792,6 +817,7 @@ int main(int argc, char** argv) {
         errors();
         model();
         webPages();
+        voiceMessages();
         integration();
         attachmentIntegrity();
         personality();
